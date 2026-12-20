@@ -11,7 +11,7 @@ from pathlib import Path
 import certifi
 
 BASE_URL = "https://pub-e682421888d945d684bcae8890b0ec20.r2.dev/data"
-TABLES = ["players", "player_valuations", "appearances", "games", "clubs", "competitions"]
+TABLES = ["players", "player_valuations", "appearances", "games", "clubs", "competitions", "transfers"]
 RAW_DIR = Path(__file__).resolve().parent.parent / "data" / "raw"
 
 

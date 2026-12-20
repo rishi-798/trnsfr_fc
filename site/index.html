@@ -11,16 +11,17 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div class="top" id="top">
   <header class="bar">
     <button class="icon" id="menu-toggle" aria-label="filters" aria-expanded="false">+</button>
     <div class="center">
       <nav class="seasons" id="seasons" aria-label="season"></nav>
-      <button class="icon search-toggle" id="search-toggle" aria-label="search" aria-expanded="false" aria-controls="search">
-        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4 14 14"/></svg>
-      </button>
     </div>
     <div class="right">
       <span class="count" id="count"></span>
+      <button class="icon bar-search" id="bar-search" aria-label="search players" tabindex="-1">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4 14 14"/></svg>
+      </button>
       <button class="icon about-toggle" id="about-toggle" aria-label="about this site">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle class="dot" cx="8" cy="4.9" r="0.55"/></svg>
       </button>
@@ -42,14 +43,44 @@
       <button data-sort="score">score</button>
       <button data-sort="risers">risers</button>
       <button data-sort="fallers">fallers</button>
+      <button data-sort="weekly">this week</button>
+      <button data-sort="breakout">breakouts</button>
+    </div>
+    <div class="scout-filters" aria-label="scouting filters">
+      <label>age up to<select id="scout-age"><option value="">any</option><option>21</option><option>23</option><option>25</option><option>30</option></select></label>
+      <label>recorded value up to<select id="scout-value"><option value="">any</option><option value="5">€5m</option><option value="10">€10m</option><option value="20">€20m</option><option value="40">€40m</option></select></label>
+      <label>minutes at least<select id="scout-minutes"><option value="">any</option><option>270</option><option>450</option><option>900</option><option>1800</option></select></label>
+      <label>club<select id="scout-club"><option value="">all clubs</option></select></label>
+      <label>role<select id="scout-role"><option value="">all roles</option></select></label>
+      <div class="scout-actions"><button id="scout-reset">clear filters</button><button id="scout-save">save search</button><button id="scout-load" hidden>load saved search</button></div>
+      <p class="scout-note">recorded values can be older than this season. check the date on each player.</p>
     </div>
   </div>
-
-  <div class="search" id="search" hidden>
-    <input id="search-input" type="search" placeholder="search players or clubs" aria-label="search players or clubs" autocomplete="off" spellcheck="false">
   </div>
 
+  <div class="search" id="search" role="search">
+    <label class="pill">
+      <svg class="glass" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4 14 14"/></svg>
+      <input id="search-input" type="search" placeholder="search player or club" aria-label="search player or club" autocomplete="off" spellcheck="false">
+      <button type="button" class="clear" id="search-clear" aria-label="clear search" hidden>×</button>
+    </label>
+    <button type="button" class="guide-link" id="guide-link">new to football? what everything means →</button>
+    <div class="search-tools"><button id="watchlist-toggle" aria-pressed="false">watchlist · 0</button><button id="accuracy-link">forecast record →</button></div>
+    <p class="data-status" id="data-status" role="status"></p>
+  </div>
+
+  <section class="movers news" id="news" aria-label="in the news" hidden></section>
+
+  <section class="movers" id="movers" aria-label="biggest forecast moves this gameweek" hidden></section>
+
+  <div class="grid-head" id="grid-head" hidden></div>
+  <p class="note breakout-note" id="breakout-note" hidden></p>
   <main class="grid" id="grid"><p class="empty loading">loading players…</p></main>
+
+  <div class="pick-bar" id="pick-bar" hidden role="status">
+    <span class="pick-text">pick a player to compare with <span class="pick-name" id="pick-name"></span></span>
+    <button type="button" id="pick-cancel">cancel</button>
+  </div>
 
   <div class="scrim" id="scrim" hidden></div>
   <aside class="panel" id="panel" aria-hidden="true">
@@ -61,6 +92,7 @@
     <div id="panel-body"></div>
   </aside>
 
+  <script src="scouting.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

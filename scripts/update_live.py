@@ -187,6 +187,8 @@ def build(bootstrap, fixtures, gameweek):
     rows["club_in_pl_last_season"] = rows.club_id.isin(pl_last_season)
     rows["club_league_position"] = rows.team.map(table.position)
     rows["season_fraction"] = rows.team.map(table.played) / SEASON_GAMES
+    rows["club_points_per_game"] = rows.team.map(table.points / table.played)
+    rows["club_goal_diff_per_game"] = rows.team.map(table.gd / table.played)
     rows["ucl_stage_reached"] = rows.fpl_team.map(UCL_STAGE).fillna(0).astype(int)
 
     tm_info = players.set_index("player_id")[["name", "date_of_birth", "position"]]
@@ -205,7 +207,8 @@ def build(bootstrap, fixtures, gameweek):
     rows["gameweek"] = gameweek
 
     columns = list(pd.read_csv(btt.OUT, nrows=0).columns) + [
-        "season_fraction", "yellows", "reds", "clean_sheets", "gameweek", "fpl_team"]
+        "season_fraction", "yellows", "reds", "clean_sheets", "gameweek", "fpl_team",
+        "club_points_per_game", "club_goal_diff_per_game"]
     return rows[columns].sort_values("player_id").reset_index(drop=True), elements
 
 
