@@ -28,7 +28,8 @@ import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.inspection import permutation_importance
-from sklearn.linear_model import RidgeCV
+from sklearn.linear_model import Ridge, RidgeCV
+from sklearn.model_selection import GridSearchCV
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -58,6 +59,8 @@ REASON_PREFIXES = {"position": "position_", "prev_league": "prev_league_",
 TEST_SEASON = 2025
 SEED = 42
 ALPHAS = np.logspace(-2, 3, 30)  # ridge penalty strengths tried; the best is picked by cross-validation
+MODEL_VERSION = "ridge-legacy-v1"
+DEFAULT_ALPHA = 10.0  # fixed in advance; one season cannot support temporal tuning
 PEAK_AGE = 26  # centre of the age curve
 THIS_SEASON_WEIGHT = 0.6  # season in progress: weight on this season's pace vs last season
 # The more a player is already worth, the less extra minutes and goals add (values flatten
@@ -83,6 +86,8 @@ def features(df):
     # season, then blend with last season so a hot or cold start doesn't dominate
     if "season_fraction" in df:
         fraction = df["season_fraction"].fillna(1.0)
+        if not fraction.between(0, 1, inclusive="right").all():
+            raise ValueError("season_fraction must be greater than zero and at most one")
         in_progress = fraction < 1
         for col in ["minutes", "goals", "assists"]:
             pace = X[col] / fraction
@@ -130,9 +135,45 @@ class ClipToTrainingRange(BaseEstimator, TransformerMixin):
         return np.clip(np.asarray(X, dtype=float), self.low_, self.high_)
 
 
-def train(df):
-    model = make_pipeline(ClipToTrainingRange(), StandardScaler(), RidgeCV(alphas=ALPHAS))
-    model.fit(features(df), target(df))
+def season_splits(seasons):
+    """Expanding windows; every row of a validation season stays together."""
+    seasons = np.asarray(seasons)
+    return [(np.flatnonzero(seasons < year), np.flatnonzero(seasons == year))
+            for year in sorted(np.unique(seasons))[1:]]
+
+
+def train(df, temporal=False):
+    """Fit production Ridge, or the explicitly evaluated temporal challenger.
+
+    The legacy model remains production because challengers have not beaten it on
+    pre-test validation seasons. For temporal tuning, refit the entire pipeline in
+    every earlier-to-later fold; default RidgeCV's row-level validation does not do this.
+    """
+    if df.empty:
+        raise ValueError("cannot train on an empty table")
+    if not (df.value_1y_ago.gt(0) & df.value_end.gt(0)).all():
+        raise ValueError("training requires positive starting and ending valuations")
+    if not temporal:
+        model = make_pipeline(ClipToTrainingRange(), StandardScaler(), RidgeCV(alphas=ALPHAS))
+        model.fit(features(df), target(df))
+        model.validation_male_ = None
+        model.validation_seasons_ = []
+        model.selection_method_ = "legacy RidgeCV; temporal challenger evaluated separately"
+        return model
+    model = make_pipeline(ClipToTrainingRange(), StandardScaler(), Ridge(alpha=DEFAULT_ALPHA))
+    splits = season_splits(df.season)
+    X, y = features(df), target(df)
+    if splits:
+        search = GridSearchCV(model, {"ridge__alpha": ALPHAS}, cv=splits,
+                              scoring="neg_mean_absolute_error", n_jobs=1, error_score="raise")
+        search.fit(X, y)
+        model = search.best_estimator_
+        model.validation_male_ = float(-search.best_score_)
+    else:
+        model.fit(X, y)
+        model.validation_male_ = None
+    model.validation_seasons_ = [int(df.season.iloc[valid[0]]) for _, valid in splits]
+    model.selection_method_ = "expanding season validation" if splits else "fixed alpha; one training season"
     return model
 
 
@@ -202,7 +243,7 @@ def main():
     # Which features matter: how much worse the log error gets when each one is shuffled
     imp = permutation_importance(
         model, features(test_rows), target(test_rows),
-        scoring="neg_mean_absolute_error", n_repeats=5, random_state=SEED, n_jobs=-1,
+        scoring="neg_mean_absolute_error", n_repeats=5, random_state=SEED, n_jobs=1,
     )
     importances = (
         pd.Series(imp.importances_mean, index=features(test_rows).columns)
@@ -221,12 +262,18 @@ def main():
             "player_id": rows.player_id, "season": season,
             "predicted_value": predict_values(season_model, rows).round(-4),
             "trained_on": f"{history.season.min()}-{history.season.max()}",
+            "model_version": MODEL_VERSION,
         }))
         explanations.append(explain(season_model, rows).assign(player_id=rows.player_id, season=season))
     pd.concat(predictions).to_csv(PREDICTIONS, index=False)
     pd.concat(explanations).to_csv(EXPLANATIONS, index=False)
 
     metrics = {
+        "model_version": MODEL_VERSION,
+        "evaluation_kind": "completed_season",
+        "selection": {"method": model.selection_method_, "alpha": float(model[-1].alpha_),
+                      "validation_seasons": model.validation_seasons_,
+                      "validation_male": model.validation_male_},
         "test_season": TEST_SEASON,
         "train_rows": int(len(train_rows)), "test_rows": int(len(test_rows)),
         "excluded_no_start_value": int((table.usable_for_training & ~has_start).sum()),

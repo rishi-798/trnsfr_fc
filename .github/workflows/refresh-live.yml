@@ -3,7 +3,8 @@
 # Runs daily, but only rebuilds when the Fantasy Premier League feed marks a new gameweek
 # as final (finished and data checked), so most days it stops after one quick check.
 # When there is a new gameweek it rebuilds the live rows, retrains, re-exports the site
-# data and commits the result to main.
+# data and commits the result to main. Every run also refreshes the news headlines
+# (site/data/news.json), so on other days it commits just those.
 name: refresh live season
 
 on:
@@ -35,7 +36,7 @@ jobs:
           python-version: "3.10"
 
       - name: Install dependencies
-        run: pip install pandas numpy scikit-learn certifi
+        run: pip install pandas numpy scikit-learn certifi requests
 
       - name: Check for a new final gameweek
         id: check
@@ -55,6 +56,8 @@ jobs:
           python scripts/build_training_table.py
           python scripts/update_live.py --force
           python scripts/train_model.py
+          python scripts/fetch_transfer_fees.py || echo "keeping the saved transfer fees"
+          python scripts/forecast_model.py
           python scripts/evaluate_groups.py
           python scripts/export_site_data.py
 
@@ -66,8 +69,13 @@ jobs:
           python scripts/write_explanations.py
           python scripts/export_site_data.py
 
+      - name: Fetch news headlines (a feed being down shouldn't stop the refresh)
+        continue-on-error: true
+        run: python scripts/fetch_news.py
+
       - name: Commit refreshed data
-        if: steps.check.outputs.changed == 'true' || inputs.force
+        env:
+          REBUILT: ${{ steps.check.outputs.changed == 'true' || inputs.force }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -75,7 +83,11 @@ jobs:
           if git diff --cached --quiet; then
             echo "nothing changed"
           else
-            gameweek=$(python -c "import json; print(json.load(open('data/live/state.json'))['gameweek'])")
-            git commit -m "Refresh live season after gameweek ${gameweek}"
+            if [ "$REBUILT" = "true" ]; then
+              gameweek=$(python -c "import json; print(json.load(open('data/live/state.json'))['gameweek'])")
+              git commit -m "Refresh live season after gameweek ${gameweek}"
+            else
+              git commit -m "Update news headlines"
+            fi
             git push
           fi

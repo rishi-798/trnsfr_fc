@@ -12,18 +12,28 @@ then multiplied by minutes / (minutes + 900) so small samples don't dominate.
 A clean sheet = played 60+ minutes and the team conceded 0.
 score_pct = percentile of the score within the same season and position (0-100).
 
+Each live-season player also gets "last_gw": the forecast at the previous gameweek and what
+they added since (forecast_history.py keeps one row per player per gameweek).
+
+Players with a freely licensed photo (player_photos.py fetches them from Wikimedia Commons)
+get "photo": the credit the site shows under it; the image is site/img/players/<id>.jpg.
+
 Also exports every dated Transfermarkt valuation per player (for the value trend chart),
 so in-season updates show between the June 30 snapshots the model uses.
 """
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+import forecast_history
 import write_explanations
 
 ROOT = Path(__file__).resolve().parent.parent
+PHOTO_CREDITS = ROOT / "data" / "photos.json"
+PHOTO_DIR = ROOT / "site" / "img" / "players"
 RAW = ROOT / "data" / "raw"
 TABLE = ROOT / "data" / "processed" / "player_seasons.csv"
 LIVE = ROOT / "data" / "processed" / "live_season.csv"
@@ -31,6 +41,8 @@ LIVE_STATE = ROOT / "data" / "live" / "state.json"
 PREDICTIONS = ROOT / "data" / "processed" / "predictions.csv"
 EXPLANATIONS = ROOT / "data" / "processed" / "explanations.csv"
 METRICS = ROOT / "data" / "processed" / "model_metrics.json"
+FORECAST_METRICS = ROOT / "data" / "processed" / "forecast_model_metrics.json"
+OUTLOOK = ROOT / "data" / "processed" / "live_outlook.json"
 OUT = ROOT / "site" / "data" / "players.json"
 
 LEAGUE = "GB1"
@@ -104,6 +116,7 @@ REASON_NAMES = {
     "age": "age", "minutes": "minutes played", "goals": "goals", "assists": "assists",
     "scoring_rate": "goals + assists per 90", "market_value_history": "market value history", "valuation_age": "how old the valuations are",
     "club_finish": "club finish", "ucl": "champions league", "promoted": "promoted club",
+    "transfer_fee": "transfer fee", "squad_standing": "standing in the squad", "season_stage": "point in the season",
     "last_season": "last season", "other_league": "other leagues", "position": "position",
     "prev_league": "last season's league", "missing_history": "missing history",
 }
@@ -142,7 +155,11 @@ def phrase(reason, up, row):
     so_far = " so far" if in_progress(row) else ""
     # for expensive players the model damps minutes and goals, so a good tally can still
     # pull the value down: say so instead of calling it "limited" or "only"
-    if reason in ("minutes", "goals") and not up and row.value_1y_ago > DAMPING_FROM and getattr(row, reason) > 0:
+    if reason == "transfer_fee":
+        return "no reported fee" if pd.isna(row.fee_eur) else f"signed for {money(row.fee_eur)}"
+    if reason == "squad_standing":
+        return "valued highly for this squad" if up else "standing in this squad"
+    if reason in ("minutes", "goals") and not up and row.value_1y_ago > DAMPING_FROM and getattr(row, reason) > 0 and not in_progress(row):
         n = getattr(row, reason)
         stat = f"{n:,} minutes" if reason == "minutes" else f"{n} goal{'' if n == 1 else 's'}"
         return f"{stat}{so_far} (worth less at this price)"
@@ -227,10 +244,45 @@ def model_summary():
     metrics = json.loads(METRICS.read_text())
     top = [(k, v) for k, v in metrics["importances"].items() if v > 0][:8]
     return {
+        "version": metrics.get("model_version"),
+        "evaluation_kind": "completed_season",
         "test_season": metrics["test_season"],
         "results": metrics["results"]["all"],
         "factors": [{"name": FEATURE_LABELS.get(k, k.replace("_", " ")), "weight": v} for k, v in top],
     }
+
+
+def forecast_summary(live_version):
+    """The in-season backtest, only if it is of the model that made the live forecasts."""
+    if not FORECAST_METRICS.exists():
+        return None
+    report = json.loads(FORECAST_METRICS.read_text())
+    return report if report["model_version"] == live_version else None
+
+
+def attach_outlook(players, live, report, history, ranges):
+    """Forecast range, breakout chance, precedents and fee for live players, plus the date of
+    everyone's latest source valuation. ranges: forecast_model.py's rows by player_id."""
+    outlook = json.loads(OUTLOOK.read_text()) if OUTLOOK.exists() else {}
+    current = bool(report) and outlook.get("model_version") == report["model_version"]
+    tested = {i["checkpoint"]: i for i in report["intervals"]} if report else {}
+    for p in players:
+        cutoff = (live["built_at"][:10] if live and p["season"] == live["season"]
+                  else f"{p['season'] + 1}-06-30")
+        known = [v for v in history.get(str(p["id"]), []) if v[0] <= cutoff]
+        p["latest_valuation"] = {"date": known[-1][0], "value": known[-1][1]} if known else None
+        p["forecast_range"] = p["breakout_chance"] = p["precedents"] = p["fee"] = None
+        if not (current and live and p["season"] == live["season"] and p["id"] in ranges.index):
+            continue
+        row = ranges.loc[p["id"]]
+        if pd.notna(row.range_low):
+            test = tested[int(row.range_checkpoint)]
+            p["forecast_range"] = {"low": int(row.range_low), "high": int(row.range_high),
+                                   **{k: test[k] for k in ("target_coverage", "test_coverage", "test_n", "checkpoint")}}
+        # the site shows ages to one decimal, so go by that: nobody listed as 24 in a "23 or under" list
+        p["breakout_chance"] = None if pd.isna(row.breakout_chance) or p["age"] >= 24 else float(row.breakout_chance)
+        p["fee"] = None if pd.isna(row.fee_eur) else int(row.fee_eur)
+        p["precedents"] = outlook["precedents"].get(str(p["id"]))
 
 
 def valuation_history(table):
@@ -265,9 +317,8 @@ def main():
         reasons = [c for c in contrib_rows.columns if c not in ("player_id", "season")]
         # prefix so reason names (goals, age, position...) don't collide with stat columns
         df = df.merge(contrib_rows.rename(columns={r: f"contrib_{r}" for r in reasons}), on=["player_id", "season"], how="left")
-    # players with no season-start value have no price to show (and no prediction, which
-    # needs a start value); drop them before ranking so ranks only count shown players
-    df = df[df.value_1y_ago.notna()].copy()
+    # Keep matched players with no start value searchable; an unavailable estimate is
+    # explicit, and performance rankings include every displayed player.
     df[["yellows", "reds", "clean_sheets"]] = df[["yellows", "reds", "clean_sheets"]].fillna(0).astype(int)
 
     df["group"] = df.position.map(GROUPS)
@@ -278,6 +329,9 @@ def main():
     df["score_rank"] = df.groupby(["season", "group"]).score.rank(ascending=False, method="min")
     df["group_size"] = df.groupby(["season", "group"]).score.transform("count")
 
+    # the site shows only the latest (current) season; earlier seasons stay in the pipeline,
+    # where the model trains on them, but aren't exported
+    df = df[df.season == df.season.max()]
     players = []
     for row in df.itertuples():
         clean = lambda v: None if pd.isna(v) else (int(v) if float(v).is_integer() else float(v))
@@ -303,21 +357,47 @@ def main():
             "score_rank": clean(row.score_rank), "group_size": int(row.group_size),
             "predicted": clean(row.predicted_value),
             "trained_on": None if pd.isna(row.trained_on) else row.trained_on,
+            "model_version": (str(row.model_version) if pd.notna(getattr(row, "model_version", None)) else None),
+            "team_games_played": clean(getattr(row, "season_fraction", np.nan) * 38),
             "explanation": explain_text, "factors": factors,
         })
 
     live = json.loads(LIVE_STATE.read_text()) if LIVE.exists() and LIVE_STATE.exists() else None
+    model = model_summary()
+    live_rows = df[df.predicted_value.notna() & (df.season == (live or {}).get("season"))]
+    versions = live_rows.model_version.unique()
+    forecast = forecast_summary(versions[0]) if len(versions) == 1 else None
+    valuations = valuation_history(table[table.season == df.season.max()])
+    attach_outlook(players, live, forecast, valuations, live_rows.set_index("player_id"))
     # Gemini rewrites (write_explanations.py), only where they still match the current facts
     ai_count = write_explanations.attach(players, live)
+    # this gameweek's forecasts, kept so the next export can show what moved since
+    moved = forecast_history.attach(players, live, forecast_history.record(players, live))
+    photos = attach_photos(players)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps({
-        "seasons": sorted(df.season.unique().tolist()), "model": model_summary(), "players": players,
+        "seasons": sorted(df.season.unique().tolist()), "model": model, "players": players,
+        "forecast_evaluation": forecast,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
         "score_formula": {"weights": SCORE_WEIGHTS, "cards": CARD_PENALTIES,
                           "reliability_minutes": RELIABILITY_MINUTES, "clean_sheet_min_minutes": CLEAN_SHEET_MIN_MINUTES},
         "live": live,
-        "valuations": valuation_history(table),
-    }, ensure_ascii=False))
-    print(f"wrote {len(players)} player-seasons to {OUT.relative_to(ROOT)} ({ai_count} with gemini explanations)")
+        "valuations": valuations,
+    }, ensure_ascii=False, allow_nan=False))
+    print(f"wrote {len(players)} player-seasons to {OUT.relative_to(ROOT)} "
+          f"({ai_count} with gemini explanations, {moved} with a change since the last gameweek, {photos} with a photo)")
+
+
+def attach_photos(players):
+    """Credit for each player whose Commons photo has been fetched (scripts/player_photos.py)."""
+    credits = json.loads(PHOTO_CREDITS.read_text()) if PHOTO_CREDITS.exists() else {}
+    count = 0
+    for p in players:
+        c = credits.get(str(p["id"]))
+        if c and (PHOTO_DIR / f"{p['id']}.jpg").exists():
+            p["photo"] = {k: c[k] for k in ("author", "license", "license_url", "page")}
+            count += 1
+    return count
 
 
 if __name__ == "__main__":

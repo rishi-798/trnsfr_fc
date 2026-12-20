@@ -56,7 +56,7 @@ MODEL = MODELS[0]  # shown in messages; each saved row records the model that ac
 API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 TIMEOUT = 240  # seconds per request
 BUSY_ROUNDS, BUSY_WAIT = 3, 60  # when every model is busy: try this many rounds, this many seconds apart
-PROMPT_VERSION = 4  # bump when the instructions change, so everything is rewritten
+PROMPT_VERSION = 5  # bump when the instructions change, so everything is rewritten
 BATCH = 20  # players per request
 MAX_WORDS = 70
 FLAT = 0.03  # same as the site: smaller changes read as flat
@@ -65,10 +65,11 @@ GROUP_NAMES = {"fwd": "forward", "mid": "midfielder", "def": "defender", "gk": "
 UCL = ["none", "league phase", "playoff", "last 16", "quarter-final", "semi-final", "final"]
 # things the model knows nothing about; a rewrite mentioning them is making things up
 OFF_LIMITS = re.compile(
-    r"\b(injur\w*|fitness|contract\w*|rumou?r\w*|linked|bid\w*|fee\w*|agent\w*|transfer window|"
+    r"\b(injur\w*|fitness|contract\w*|rumou?r\w*|linked|bid\w*|agent\w*|transfer window|"
     r"world cup|euros\b|tournament\w*|international\w*|manager\w*|coach\w*|sacked|form guide)\b", re.I)
 RISE_WORDS = re.compile(r"\b(rise|rises|rising|up|increase\w*|climb\w*|grow\w*|gain\w*|jump\w*|boost\w*|higher)\b", re.I)
 FALL_WORDS = re.compile(r"\b(fall|falls|falling|drop\w*|down|decrease\w*|decline\w*|dip\w*|slide\w*|lower|lose\w*|slip\w*)\b", re.I)
+FEE_WORDS = re.compile(r"\bfees?\b", re.I)  # only fine when the facts give one
 FLAT_WORDS = re.compile(r"\b(steady|flat|unchanged|hold\w*|stable|little change|roughly the same|barely)\b", re.I)
 
 INSTRUCTIONS = """You write the short "why" note for a football stats site that forecasts Premier League players'
@@ -97,11 +98,14 @@ What the template phrases mean (rephrase them like this, never copy them word fo
 - "0.00 goals + assists per 90": no goals or assists yet. "X goals + assists per 90": X goals plus assists per 90 minutes.
 - "age N": "being N" (e.g. "being 28"), never "being age N". "full history on record": an established value history (the model expects fewer jumps).
 - "short value history" / "no last-season stats": little history to go on. "last season (...)": last season's numbers.
+- "signed for €X": the club paid a reported fee of €X this season. "no reported fee": never mention it.
+- "valued highly for this squad" / "standing in this squad": the player's value compared with team-mates'.
 - "promoted club": playing for a newly promoted club. "established pl club": an established Premier League club.
 
 Rules:
-- Use only the facts given. Do not add anything else: no injuries, contracts, transfer fees, rumours, managers,
+- Use only the facts given. Do not add anything else: no injuries, contracts, rumours, managers,
   international football or tournaments, and no opinions about the player's quality.
+- Mention a transfer fee only if the template says "signed for".
 - Every number you write must appear in the facts, written the same way (e.g. "€179m", "10%", "529 minutes").
 - Describe what the model weighed ("the model expects", "it weighs"), not real-world causes.
 - If "season_in_progress" is true, the stats are this season so far: say "so far".
@@ -191,6 +195,8 @@ def check(text, f):
     extra = numbers_in(text) - numbers_in(fact_values(f))
     if extra:
         return f"numbers not in facts: {sorted(extra)}"
+    if FEE_WORDS.search(text) and "signed for" not in f["template"]:
+        return "mentions a fee that isn't in the facts"
     if OFF_LIMITS.search(text):
         return f"off-limits topic: {OFF_LIMITS.search(text).group(0)}"
     first = sentences[0]
