@@ -97,7 +97,7 @@ def attach(players, live, history):
 
 def backfill():
     """Seed the history from every gameweek snapshot of players.json in git."""
-    log = subprocess.run(["git", "log", "--format=%H", "--", SNAPSHOT], cwd=ROOT,
+    log = subprocess.run(["git", "log", "--full-history", "--format=%H", "--", SNAPSHOT], cwd=ROOT,
                          capture_output=True, text=True, check=True).stdout.split()
     seen, history = set(), load()
     for commit in log:  # newest first, so the last export of each gameweek wins
